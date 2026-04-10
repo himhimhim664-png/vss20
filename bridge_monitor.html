@@ -1,0 +1,752 @@
+ <!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>نظام إنذار الجسور والهياكل</title>
+
+<!-- Firebase SDK v9 compat -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<!-- Chart.js -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+
+<!-- Google Fonts -->
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Cairo:wght@300;400;600;700;900&display=swap" rel="stylesheet">
+
+<style>
+:root {
+  --bg:          #060a0f;
+  --surface:     #0d1520;
+  --surface2:    #111c2d;
+  --border:      #1e3048;
+  --green:       #00ff88;
+  --yellow:      #ffcc00;
+  --red:         #ff2244;
+  --blue:        #00aaff;
+  --text:        #c8dff5;
+  --dim:         #4a6a8a;
+  --glow-green:  0 0 20px #00ff8866;
+  --glow-yellow: 0 0 20px #ffcc0066;
+  --glow-red:    0 0 25px #ff224488;
+}
+
+* { margin:0; padding:0; box-sizing:border-box; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'Cairo', sans-serif;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+body::before {
+  content:'';
+  position:fixed; inset:0;
+  background-image:
+    linear-gradient(rgba(0,170,255,0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,170,255,0.03) 1px, transparent 1px);
+  background-size:40px 40px;
+  pointer-events:none; z-index:0;
+}
+
+body::after {
+  content:'';
+  position:fixed; top:-100%; left:0; right:0;
+  height:2px;
+  background:linear-gradient(90deg, transparent, var(--blue), transparent);
+  animation:scan 6s linear infinite;
+  pointer-events:none; z-index:1; opacity:0.4;
+}
+@keyframes scan { to { top:110%; } }
+
+/* ══ HEADER ══ */
+header {
+  position:relative; z-index:10;
+  padding:18px 30px;
+  display:flex; align-items:center; justify-content:space-between;
+  border-bottom:1px solid var(--border);
+  background:rgba(6,10,15,0.92);
+  backdrop-filter:blur(10px);
+}
+.logo { display:flex; align-items:center; gap:14px; }
+.logo-icon { width:48px; height:48px; }
+.logo-icon svg { width:100%; height:100%; }
+.logo-text h1 { font-size:20px; font-weight:900; letter-spacing:1px; color:#fff; line-height:1.2; }
+.logo-text span { font-size:11px; color:var(--dim); font-family:'IBM Plex Mono',monospace; letter-spacing:2px; }
+
+.connection-badge {
+  display:flex; align-items:center; gap:8px;
+  padding:8px 16px; border-radius:4px;
+  border:1px solid var(--border); background:var(--surface);
+  font-size:12px; font-family:'IBM Plex Mono',monospace;
+  transition:all 0.4s;
+}
+.connection-badge.connected    { border-color:var(--green);  color:var(--green);  box-shadow:var(--glow-green); }
+.connection-badge.disconnected { border-color:var(--red);    color:var(--red); }
+.connection-badge.connecting   { border-color:var(--yellow); color:var(--yellow); }
+
+.dot { width:8px; height:8px; border-radius:50%; background:currentColor; }
+.dot.pulse { animation:pulse 1.5s ease-in-out infinite; }
+@keyframes pulse {
+  0%,100% { opacity:1; transform:scale(1); }
+  50%     { opacity:0.4; transform:scale(0.6); }
+}
+
+/* ══ ALERT BANNER ══ */
+#alert-banner {
+  display:none;
+  position:relative; z-index:10;
+  padding:14px 30px;
+  text-align:center; font-weight:700;
+  font-size:15px; letter-spacing:2px;
+}
+#alert-banner.critical {
+  display:block;
+  background:rgba(255,34,68,0.15); color:var(--red);
+  border-bottom:2px solid var(--red);
+  box-shadow:0 4px 30px rgba(255,34,68,0.3);
+  animation:blink-bg 0.5s ease infinite alternate;
+}
+#alert-banner.warning {
+  display:block;
+  background:rgba(255,204,0,0.1); color:var(--yellow);
+  border-bottom:2px solid var(--yellow);
+}
+@keyframes blink-bg {
+  from { background:rgba(255,34,68,0.05); }
+  to   { background:rgba(255,34,68,0.25); }
+}
+
+/* ══ MAIN ══ */
+main {
+  position:relative; z-index:5;
+  padding:24px 30px;
+  display:grid; gap:20px;
+}
+ /* ══ STATUS CARD ══ */
+.status-card {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:8px; padding:28px;
+  display:flex; align-items:center; gap:30px;
+  transition:all 0.4s; position:relative; overflow:hidden;
+}
+.status-card::before {
+  content:''; position:absolute;
+  top:0; right:0; width:4px; height:100%;
+  transition:background 0.4s, box-shadow 0.4s;
+}
+.status-card.NORMAL::before   { background:var(--green); }
+.status-card.CAUTION::before  { background:var(--yellow); }
+.status-card.WARNING::before  { background:var(--yellow); box-shadow:var(--glow-yellow); }
+.status-card.CRITICAL::before { background:var(--red);    box-shadow:var(--glow-red); }
+
+.status-icon {
+  width:90px; height:90px; border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:36px; flex-shrink:0;
+  border:2px solid; transition:all 0.4s;
+}
+.NORMAL   .status-icon { border-color:var(--green);  background:rgba(0,255,136,0.08); box-shadow:var(--glow-green); }
+.CAUTION  .status-icon { border-color:var(--yellow); background:rgba(255,204,0,0.06); }
+.WARNING  .status-icon { border-color:var(--yellow); background:rgba(255,204,0,0.08); box-shadow:var(--glow-yellow); }
+.CRITICAL .status-icon { border-color:var(--red);    background:rgba(255,34,68,0.08); box-shadow:var(--glow-red); animation:shake 0.25s infinite; }
+
+@keyframes shake {
+  0%,100% { transform:translateX(0); }
+  25%     { transform:translateX(-4px); }
+  75%     { transform:translateX(4px); }
+}
+
+.status-info { flex:1; }
+.status-label {
+  font-size:10px; font-family:'IBM Plex Mono',monospace;
+  letter-spacing:3px; color:var(--dim); margin-bottom:6px; text-transform:uppercase;
+}
+.status-value {
+  font-size:38px; font-weight:900; letter-spacing:3px; line-height:1; transition:color 0.4s;
+}
+.NORMAL   .status-value { color:var(--green);  text-shadow:var(--glow-green); }
+.CAUTION  .status-value { color:var(--yellow); }
+.WARNING  .status-value { color:var(--yellow); text-shadow:var(--glow-yellow); }
+.CRITICAL .status-value { color:var(--red);    text-shadow:var(--glow-red); }
+
+.status-desc { margin-top:8px; font-size:14px; color:var(--dim); }
+.status-meta {
+  text-align:left;
+  font-family:'IBM Plex Mono',monospace; font-size:12px; color:var(--dim); line-height:2;
+}
+
+/* ══ METRICS ══ */
+.metrics-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; }
+
+.metric-card {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:8px; padding:20px 24px;
+  position:relative; overflow:hidden; transition:border-color 0.3s;
+}
+.metric-card::after {
+  content:''; position:absolute; bottom:0; left:0; right:0; height:2px;
+  background:var(--blue); transform:scaleX(0); transform-origin:right; transition:transform 0.5s;
+}
+.metric-card:hover::after { transform:scaleX(1); transform-origin:left; }
+
+.metric-label {
+  font-size:10px; font-family:'IBM Plex Mono',monospace;
+  letter-spacing:2px; color:var(--dim); margin-bottom:10px; text-transform:uppercase;
+}
+.metric-value {
+  font-size:32px; font-weight:700;
+  font-family:'IBM Plex Mono',monospace; color:var(--blue); line-height:1;
+}
+.metric-value .unit { font-size:14px; font-weight:400; color:var(--dim); margin-right:4px; }
+
+.metric-bar { margin-top:12px; height:4px; background:var(--border); border-radius:2px; overflow:hidden; }
+.metric-fill { height:100%; border-radius:2px; transition:width 0.5s ease, background 0.3s; background:var(--blue); }
+
+.metric-threshold { margin-top:8px; font-size:10px; font-family:'IBM Plex Mono',monospace; color:var(--dim); }
+
+/* ══ CHARTS ══ */
+.charts-grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+
+.chart-card { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:20px; }
+
+.card-header {
+  display:flex; align-items:center; justify-content:space-between;
+ margin-bottom:16px; padding-bottom:12px; border-bottom:1px solid var(--border);
+}
+.card-title { font-size:12px; font-family:'IBM Plex Mono',monospace; letter-spacing:2px; color:var(--text); }
+.card-badge {
+  font-size:10px; font-family:'IBM Plex Mono',monospace;
+  padding:3px 10px; border-radius:3px;
+  background:rgba(0,170,255,0.1); color:var(--blue); border:1px solid rgba(0,170,255,0.3);
+}
+.card-badge.live { animation:pulse-badge 2s ease infinite; }
+@keyframes pulse-badge { 0%,100%{opacity:1} 50%{opacity:0.5} }
+
+canvas { max-height:200px; }
+
+/* ══ TABLE ══ */
+.table-card { background:var(--surface); border:1px solid var(--border); border-radius:8px; overflow:hidden; }
+.table-wrapper { overflow-x:auto; max-height:300px; overflow-y:auto; }
+
+table { width:100%; border-collapse:collapse; font-family:'IBM Plex Mono',monospace; font-size:12px; }
+
+th {
+  background:var(--surface2); color:var(--dim);
+  padding:12px 16px; text-align:right;
+  font-size:10px; letter-spacing:1px;
+  position:sticky; top:0; z-index:2;
+  border-bottom:1px solid var(--border);
+}
+td { padding:10px 16px; border-bottom:1px solid rgba(30,48,72,0.5); color:var(--text); transition:background 0.2s; }
+tr:hover td { background:rgba(0,170,255,0.04); }
+tr:last-child td { border-bottom:none; }
+
+.status-pill { display:inline-block; padding:2px 10px; border-radius:3px; font-size:10px; font-weight:700; letter-spacing:1px; }
+.pill-NORMAL   { background:rgba(0,255,136,0.12); color:var(--green);  border:1px solid rgba(0,255,136,0.3); }
+.pill-CAUTION  { background:rgba(255,204,0,0.10); color:var(--yellow); border:1px solid rgba(255,204,0,0.3); }
+.pill-WARNING  { background:rgba(255,204,0,0.15); color:var(--yellow); border:1px solid rgba(255,204,0,0.5); }
+.pill-CRITICAL { background:rgba(255,34,68,0.15); color:var(--red);    border:1px solid rgba(255,34,68,0.5); }
+
+/* ══ FOOTER ══ */
+footer {
+  position:relative; z-index:5;
+  padding:16px 30px; border-top:1px solid var(--border);
+  display:flex; align-items:center; justify-content:space-between;
+  font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--dim);
+}
+
+/* ══ TOAST ══ */
+#toast-container { position:fixed; top:24px; left:24px; z-index:9999; display:flex; flex-direction:column; gap:10px; }
+.toast {
+  background:var(--surface2); border:1px solid var(--border);
+  border-radius:6px; padding:14px 18px; min-width:290px;
+  display:flex; align-items:flex-start; gap:12px;
+  box-shadow:0 8px 32px rgba(0,0,0,0.6); animation:slideIn 0.3s ease;
+}
+.toast.critical { border-color:var(--red);    box-shadow:0 8px 32px rgba(255,34,68,0.35); }
+.toast.warning  { border-color:var(--yellow); box-shadow:0 8px 32px rgba(255,204,0,0.25); }
+.toast-icon  { font-size:22px; flex-shrink:0; padding-top:2px; }
+.toast-title { font-weight:700; font-size:13px; margin-bottom:4px; }
+.toast-msg   { font-size:11px; color:var(--dim); }
+@keyframes slideIn {
+  from { transform:translateX(-110%); opacity:0; }
+  to   { transform:translateX(0);     opacity:1; }
+}
+
+/* ══ RESPONSIVE ══ */
+@media(max-width:900px) { .charts-grid { grid-template-columns:1fr; } }
+@media(max-width:700px) {
+  header,main { padding:14px 16px; }
+  .metrics-grid { grid-template-columns:1fr 1fr; }
+  .status-card  { flex-direction:column; text-align:center; }
+  .status-value { font-size:28px; }
+  .status-meta  { text-align:center; }
+}
+@media(max-width:450px) {
+  .metrics-grid { grid-template-columns:1fr; }
+  .logo-text h1 { font-size:15px; }
+}
+</style>
+</head>
+<body>
+
+<!-- HEADER -->
+<header>
+  <div class="logo">
+    <div class="logo-icon">
+      <svg viewBox="0 0 48 48" fill="none">
+        <path d="M4 36 L24 12 L44 36"  stroke="#00aaff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M4 36 L44 36"         stroke="#00aaff" stroke-width="2"   stroke-linecap="round"/>
+ <path d="M14 36 L14 26"        stroke="#00aaff" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M34 36 L34 26"        stroke="#00aaff" stroke-width="1.5" stroke-linecap="round"/>
+        <path d="M24 36 L24 18"        stroke="#00ff88" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="3 2"/>
+        <circle cx="24" cy="12" r="3"  fill="#00ff88" opacity="0.9"/>
+        <path d="M10 28 L38 28"        stroke="#1e3048" stroke-width="1"/>
+      </svg>
+    </div>
+    <div class="logo-text">
+      <h1>نظام إنذار الجسور والهياكل</h1>
+      <span>BRIDGE STRUCTURAL MONITORING — ESP32 + FIREBASE</span>
+    </div>
+  </div>
+  <div class="connection-badge connecting" id="conn-badge">
+    <div class="dot pulse"></div>
+    <span id="conn-text">جاري الاتصال...</span>
+  </div>
+</header>
+
+<!-- ALERT BANNER -->
+<div id="alert-banner"></div>
+
+<!-- TOAST -->
+<div id="toast-container"></div>
+
+<!-- MAIN -->
+<main>
+
+  <!-- بطاقة الحالة -->
+  <div class="status-card NORMAL" id="status-card">
+    <div class="status-icon" id="status-icon">✅</div>
+    <div class="status-info">
+      <div class="status-label">حالة الهيكل الحالية — STRUCTURAL STATUS</div>
+      <div class="status-value" id="status-val">NORMAL</div>
+      <div class="status-desc"  id="status-desc">الهيكل بحالة طبيعية — لا توجد مخاطر</div>
+    </div>
+    <div class="status-meta" id="status-meta">
+      عدد القراءات: —<br>آخر تحديث: —<br>وقت التشغيل: —
+    </div>
+  </div>
+
+  <!-- القياسات -->
+  <div class="metrics-grid">
+    <div class="metric-card">
+      <div class="metric-label">VIBRATION — الاهتزاز</div>
+      <div class="metric-value"><span class="unit">g</span><span id="vib-val">—</span></div>
+      <div class="metric-bar"><div class="metric-fill" id="vib-bar"></div></div>
+      <div class="metric-threshold">🟢 طبيعي &lt;0.3g &nbsp;|&nbsp; 🟡 تحذير &gt;1.0g &nbsp;|&nbsp; 🔴 خطر &gt;2.0g</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">TILT X — إمالة المحور X</div>
+      <div class="metric-value"><span class="unit">°</span><span id="tiltx-val">—</span></div>
+      <div class="metric-bar"><div class="metric-fill" id="tiltx-bar"></div></div>
+      <div class="metric-threshold">🟢 طبيعي &lt;5° &nbsp;|&nbsp; 🟡 تحذير &gt;15° &nbsp;|&nbsp; 🔴 خطر &gt;30°</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">TILT Y — إمالة المحور Y</div>
+      <div class="metric-value"><span class="unit">°</span><span id="tilty-val">—</span></div>
+      <div class="metric-bar"><div class="metric-fill" id="tilty-bar"></div></div>
+      <div class="metric-threshold">🟢 طبيعي &lt;5° &nbsp;|&nbsp; 🟡 تحذير &gt;15° &nbsp;|&nbsp; 🔴 خطر &gt;30°</div>
+    </div>
+  </div>
+
+  <!-- الرسوم البيانية -->
+  <div class="charts-grid">
+    <div class="chart-card">
+      <div class="card-header">
+        <div class="card-title">📈 مخطط الاهتزاز — VIBRATION</div>
+        <div class="card-badge live">LIVE</div>
+      </div>
+      <canvas id="vibChart"></canvas>
+    </div>
+    <div class="chart-card">
+      <div class="card-header">
+        <div class="card-title">📐 مخطط الإمالة — TILT X / Y</div>
+        <div class="card-badge live">LIVE</div>
+      </div>
+      <canvas id="tiltChart"></canvas>
+    </div>
+  </div>
+
+  <!-- جدول القراءات -->
+  <div class="table-card">
+    <div class="card-header" style="padding:16px 20px; margin-bottom:0;">
+      <div class="card-title">🗂 سجل القراءات — READINGS LOG</div>
+      <div class="card-badge" id="reading-count">0 قراءة</div>
+    </div>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>الوقت</th>
+            <th>الاهتزاز (g)</th>
+            <th>إمالة X (°)</th>
+            <th>إمالة Y (°)</th>
+            <th>الحالة</th>
+          </tr>
+        </thead>
+        <tbody id="readings-body">
+          <tr>
+            <td colspan="6" style="text-align:center;color:var(--dim);padding:30px;">
+              ⏳ في انتظار البيانات من Firebase...
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</main>
+ <footer>
+  <span>ESP32 + MPU-6050 + Firebase Realtime Database</span>
+  <span id="footer-time">—</span>
+  <span id="footer-readings">قراءات: 0</span>
+</footer>
+
+<script>
+// ╔═══════════════════════════════════════════════════════════╗
+// ║  ⭐️  إعدادات Firebase — عدّل هذه الأسطر الثلاثة فقط   ║
+// ║                                                           ║
+// ║  كيف تجيب القيم؟                                         ║
+// ║  1. افتح: https://console.firebase.google.com             ║
+// ║  2. اختار مشروعك  vss20-22969                            ║
+// ║  3. اضغط ⚙️ Project Settings                             ║
+// ║  4. نزّل لـ "Your apps"                                  ║
+// ║  5. اضغط </> (إضافة Web App) إذا ما عندك                 ║
+// ║  6. انسخ القيم من firebaseConfig                          ║
+// ╚═══════════════════════════════════════════════════════════╝
+
+const firebaseConfig = {
+  apiKey:            "AIzaSyDfUZ6KmkTT2cqmfaWglYuwXCRk9YgReMw",          // ← السطر 1: غيّر هذا
+  authDomain:        "vss20-22969.firebaseapp.com",    // ← ثابت ما تغيره
+  databaseURL:       "https://vss20-22969-default-rtdb.firebaseio.com",  // ← ثابت
+  projectId:         "vss20-22969",                    // ← ثابت
+  storageBucket:     "vss20-22969.appspot.com",        // ← ثابت
+  messagingSenderId: "158011052800",        // ← السطر 2: غيّر هذا
+  appId:              "1:158011052800:web:3064cc68c8923c08fc19e5"      // ← السطر 3: غيّر هذا
+};
+
+// ══════════════════════════════════════════════
+// تهيئة Firebase
+// ══════════════════════════════════════════════
+let db;
+try {
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.database();
+  console.log("✅ Firebase initialized");
+} catch(e) {
+  console.error("❌ Firebase init error:", e);
+}
+
+// ══════════════════════════════════════════════
+// متغيرات عامة
+// ══════════════════════════════════════════════
+let rowCount   = 0;
+let lastStatus = '';
+const MAX_CHART_POINTS = 20;
+const MAX_TABLE_ROWS   = 50;
+
+// ══════════════════════════════════════════════
+// إعداد Chart.js
+// ══════════════════════════════════════════════
+const GRID_COLOR = 'rgba(30,48,72,0.7)';
+const TICK_STYLE = { color:'#4a6a8a', font:{family:'IBM Plex Mono', size:10} };
+
+const BASE_OPTIONS = {
+  responsive: true,
+  maintainAspectRatio: true,
+  animation: { duration:400 },
+  plugins: { legend:{ display:false } },
+  scales: {
+    x: { ticks:{...TICK_STYLE, maxTicksLimit:6}, grid:{color:GRID_COLOR} },
+    y: { ticks:TICK_STYLE, grid:{color:GRID_COLOR} }
+  }
+};
+
+// مخطط الاهتزاز
+const vibChart = new Chart(document.getElementById('vibChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'اهتزاز',
+      data: [],
+      borderColor: '#00aaff',
+      backgroundColor: 'rgba(0,170,255,0.07)',
+      borderWidth: 2,
+      fill: true,
+      tension: 0.4,
+      pointRadius: 3,
+      pointBackgroundColor: '#00aaff',
+      pointBorderColor: 'transparent'
+    }]
+  },
+  options: { ...BASE_OPTIONS }
+});
+
+// مخطط الإمالة
+const tiltChart = new Chart(document.getElementById('tiltChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [
+      {
+        label: 'X°',
+        data: [],
+        borderColor: '#00ff88',
+        backgroundColor: 'transparent',
+        borderWidth: 2, tension:0.4, pointRadius:2
+      },
+      {
+        label: 'Y°',
+        data: [],
+        borderColor: '#ffcc00',
+        backgroundColor: 'transparent',
+        borderWidth: 2, tension:0.4, pointRadius:2
+      }
+    ]
+  },
+  options: {
+    ...BASE_OPTIONS,
+    plugins: {
+      legend: {
+        display: true,
+        labels: { color:'#4a6a8a', font:{family:'IBM Plex Mono',size:10}, boxWidth:12 }
+      }
+    }
+  }
+});
+
+// ══════════════════════════════════════════════
+// دوال مساعدة
+// ══════════════════════════════════════════════
+
+function nowTime() {
+  return new Date().toLocaleTimeString('ar-SA', {hour12:false});
+}
+ // إضافة نقطة للرسم البياني مع تحديد الحد الأقصى للنقاط
+function pushChart(chart, label, ...vals) {
+  chart.data.labels.push(label);
+  vals.forEach((v,i) => chart.data.datasets[i].data.push(v));
+  if (chart.data.labels.length > MAX_CHART_POINTS) {
+    chart.data.labels.shift();
+    vals.forEach((_,i) => chart.data.datasets[i].data.shift());
+  }
+  chart.update('none');
+}
+
+// تحديث شريط التقدم بالألوان
+function updateBar(id, value, maxVal, warnAt, critAt) {
+  const bar = document.getElementById(id);
+  if (!bar) return;
+  bar.style.width = Math.min((value / maxVal) * 100, 100) + '%';
+  if      (value >= critAt) bar.style.background = '#ff2244';
+  else if (value >= warnAt) bar.style.background = '#ffcc00';
+  else                      bar.style.background = '#00aaff';
+}
+
+// ══════════════════════════════════════════════
+// بطاقة الحالة
+// ══════════════════════════════════════════════
+const STATUS_INFO = {
+  NORMAL:   { icon:'✅', desc:'الهيكل بحالة طبيعية — لا توجد مخاطر' },
+  CAUTION:  { icon:'🟡', desc:'انتبه — القراءات مرتفعة قليلاً' },
+  WARNING:  { icon:'⚠️', desc:'تحذير! تجاوز الحد الطبيعي — راقب الوضع' },
+  CRITICAL: { icon:'🚨', desc:'خطر حرج! يرجى الفحص الفوري للهيكل' }
+};
+
+function updateStatusCard(status, cnt, ts) {
+  const info = STATUS_INFO[status] || STATUS_INFO.NORMAL;
+  document.getElementById('status-card').className = 'status-card ' + status;
+  document.getElementById('status-icon').textContent = info.icon;
+  document.getElementById('status-val').textContent  = status;
+  document.getElementById('status-desc').textContent = info.desc;
+
+  const sec = Math.floor(ts || 0);
+  const m   = Math.floor(sec / 60);
+  const s   = sec % 60;
+  document.getElementById('status-meta').innerHTML = 
+    `عدد: <b style="color:var(--text)">${cnt}</b><br>
+آخر تحديث: <b style="color:var(--text)">${nowTime()}</b><br>
+وقت التشغيل: <b style="color:var(--text)">${m}:${String(s).padStart(2,'0')}</b>`;
+
+}
+
+// ══════════════════════════════════════════════
+// شريط الإنذار العلوي
+// ══════════════════════════════════════════════
+function updateAlertBanner(status) {
+  const b = document.getElementById('alert-banner');
+  if (status === 'CRITICAL') {
+    b.className   = 'critical';
+    b.textContent = '🚨 خطر حرج! القراءات تجاوزت الحد الأقصى — يرجى الفحص الفوري للهيكل 🚨';
+  } else if (status === 'WARNING') {
+    b.className   = 'warning';
+    b.textContent = '⚠ تحذير: القراءات تجاوزت الحد الطبيعي — يرجى المراقبة';
+  } else {
+    b.className = ''; b.textContent = '';
+  }
+}
+
+// ══════════════════════════════════════════════
+// Toast (إشعار داخل الصفحة)
+// ══════════════════════════════════════════════
+function showToast(status, vib, tx, ty) {
+  const isC   = (status === 'CRITICAL');
+  const toast = document.createElement('div');
+  toast.className = 'toast ' + (isC ? 'critical' : 'warning');
+  toast.innerHTML = `
+    <div class="toast-icon">${isC ? '🚨' : '⚠️'}</div>
+     <div>
+       <div class="toast-title">${isC ? 'خطر حرج!' : 'تحذير!'} — ${status}</div>
+       <div class="toast-msg">اهتزاز: ${vib}g &nbsp;|&nbsp; X: ${tx}° &nbsp;|&nbsp; Y: ${ty}°</div>
+     </div>`;
+  document.getElementById('toast-container').prepend(toast);
+  setTimeout(() => toast.remove(), 8000);
+}
+
+// ══════════════════════════════════════════════
+// إشعار المتصفح
+// ══════════════════════════════════════════════
+if ('Notification' in window && Notification.permission === 'default') {
+  Notification.requestPermission();
+}
+
+function browserNotify(status, vib, tx, ty) {
+  if (Notification.permission !== 'granted') return;
+  const isC = (status === 'CRITICAL');
+  new Notification(
+    isC ? '🚨 خطر حرج — نظام إنذار الجسور' : '⚠ تحذير — نظام إنذار الجسور',
+    { body: `اهتزاز: ${vib}g | إمالة X:${tx}° Y:${ty}°` }
+  );
+}
+
+// ══════════════════════════════════════════════
+// إضافة صف للجدول
+// ══════════════════════════════════════════════
+function addTableRow(vib, tx, ty, status) {
+  rowCount++;
+const body = document.getElementById('readings-body');
+if (body.querySelector('[colspan]')) body.innerHTML = '';  // إزالة رسالة الانتظار
+const tr = document.createElement('tr');
+tr.innerHTML = `
+  <td>${rowCount}</td>
+   <td>${nowTime()}</td>
+   <td>${parseFloat(vib).toFixed(4)}</td>
+   <td>${parseFloat(tx).toFixed(2)}</td>
+   <td>${parseFloat(ty).toFixed(2)}</td>
+   <td><span class="status-pill pill-${status}">${status}</span></td>`;
+  body.prepend(tr);
+
+  while (body.children.length > MAX_TABLE_ROWS) body.lastChild.remove();
+
+  document.getElementById('reading-count').textContent  = rowCount + ' قراءة';
+  document.getElementById('footer-readings').textContent = 'قراءات: ' + rowCount;
+}
+
+// ══════════════════════════════════════════════
+// حالة الاتصال
+// ══════════════════════════════════════════════
+function setConn(state) {
+  const badge = document.getElementById('conn-badge');
+  const text  = document.getElementById('conn-text');
+  badge.className = 'connection-badge ' + state;
+  const labels = {
+    connected:    '● متصل بـ Firebase',
+    disconnected: '✗ انقطع الاتصال',
+    connecting:   '◌ جاري الاتصال...'
+  };
+  text.textContent = labels[state] || state;
+}
+
+// ══════════════════════════════════════════════
+// ⭐️ الاستماع لـ Firebase — القلب الأساسي
+// ══════════════════════════════════════════════
+if (db) {
+
+  // مراقبة حالة الاتصال
+  db.ref('.info/connected').on('value', snap => {
+    setConn(snap.val() ? 'connected' : 'connecting');
+  });
+
+  // الاستماع للبيانات الجديدة من /latest
+  db.ref('/latest').on('value', snapshot => {
+
+    const data = snapshot.val();
+    if (!data) return;
+
+    setConn('connected');
+
+    // ① قراءة القيم من Firebase
+    const vib    = parseFloat(data.vibration    || 0);
+    const tx     = parseFloat(data.tiltX        || 0);
+    const ty     = parseFloat(data.tiltY        || 0);
+    const status = data.status                  || 'NORMAL';
+    const cnt    = data.readingCount            || rowCount;
+    const ts     = data.timestamp               || 0;
+
+    // ② تحديث الأرقام الكبيرة
+    document.getElementById('vib-val').textContent   = vib.toFixed(4);
+    document.getElementById('tiltx-val').textContent = tx.toFixed(2);
+    document.getElementById('tilty-val').textContent = ty.toFixed(2);
+
+    // ③ تحديث أشرطة التقدم
+    updateBar('vib-bar',   vib,          3.0, 1.0, 2.0);
+    updateBar('tiltx-bar', Math.abs(tx), 45,  15,  30);
+    updateBar('tilty-bar', Math.abs(ty), 45,  15,  30);
+
+    // ④ بطاقة الحالة
+    updateStatusCard(status, cnt, ts);
+
+    // ⑤ شريط الإنذار
+    updateAlertBanner(status);
+
+    // ⑥ الرسوم البيانية
+    const t = nowTime();
+    pushChart(vibChart,  t, vib);
+    pushChart(tiltChart, t, tx, ty);
+
+    // ⑦ الجدول
+    addTableRow(vib, tx, ty, status);
+
+    // ⑧ إشعار عند تغيّر الحالة لخطر أو تحذير
+    if (status !== lastStatus && (status === 'CRITICAL' || status === 'WARNING')) {
+      const fV = vib.toFixed(3), fX = tx.toFixed(2), fY = ty.toFixed(2);
+      showToast(status, fV, fX, fY);
+      browserNotify(status, fV, fX, fY);
+    }
+    lastStatus = status;
+
+    document.getElementById('footer-time').textContent = 'آخر تحديث: ' + nowTime();
+
+  }, error => {
+    setConn('disconnected');
+    console.error('Firebase error:', error.code, error.message);
+  });
+
+} else {
+  setConn('disconnected');
+}
+
+// تحديث الوقت كل ثانية
+setInterval(() => {
+  document.getElementById('footer-time').textContent = 'آخر تحديث: ' + nowTime();
+}, 1000);
+
+</script>
+</body>
+</html>
